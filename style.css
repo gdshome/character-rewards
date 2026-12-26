@@ -1,0 +1,11 @@
+.cr_row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.cr_row .menu_button { white-space: nowrap; width: auto; margin: 0; }
+.cr_row .text_pole { width: 80px; margin: 0; }
+.cr_row > span { flex: 1; }
+#cr_open, #cr_export { width: fit-content; }
+#cr_testing { margin-top: 12px; padding: 8px; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 8px; }
+.cr_grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.cr_tile { aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; border: 1px solid var(--SmartThemeBorderColor); }
+.cr_tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cr_locked { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; background: var(--black30a); }
+.cr_locked i { font-size: 1.8em; }

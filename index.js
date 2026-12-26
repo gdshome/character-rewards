@@ -1,0 +1,324 @@
+import { saveBase64AsFile } from '../../../utils.js';
+import { TESTING_FEATURES, POINTS } from './config.js';
+
+const KEY = 'characterRewards';
+const ctx = () => SillyTavern.getContext();
+const BASE = new URL('.', import.meta.url).pathname; // this extension's folder
+let bundle = []; // contents of rewards.json
+const lastAward = new Map(); // avatar -> { time, text }
+
+/* ---------- data ---------- */
+
+function store() {
+    const all = ctx().extensionSettings;
+    all[KEY] ??= {};
+    all[KEY].characters ??= {};
+    all[KEY].revealAll ??= false;
+    return all[KEY];
+}
+
+/** Current character, or null in group chats and on the welcome screen. */
+function currentCharacter() {
+    const c = ctx();
+    if (c.groupId || c.characterId === undefined) return null;
+    return c.characters[c.characterId] ?? null;
+}
+
+// Keyed by avatar file name, because two characters can share a display name.
+function dataFor(character) {
+    const characters = store().characters;
+    if (!Object.hasOwn(characters, character.avatar)) {
+        characters[character.avatar] = { points: 0, images: [] };
+    }
+    return characters[character.avatar];
+}
+
+/** Images shipped with the extension. Other people's avatar file names can differ, so the name also matches. */
+function bundledImages(character) {
+    const entry = bundle.find(b => b.avatar === character.avatar) ?? bundle.find(b => b.name === character.name);
+    return (entry?.images ?? []).map(i => ({ id: i.file, url: `${BASE}rewards/${encodeURIComponent(i.file)}`, cost: i.cost }));
+}
+
+/** Release: bundled images only. Testing: your own added images, or the bundled ones if you've added none. */
+function imagesFor(character) {
+    const own = dataFor(character).images;
+    const images = TESTING_FEATURES && own.length ? own : bundledImages(character);
+    return [...images].sort((a, b) => a.cost - b.cost);
+}
+
+async function loadBundle() {
+    try {
+        const response = await fetch(`${BASE}rewards.json`, { cache: 'no-cache' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        bundle = (await response.json()).characters ?? [];
+    } catch (error) {
+        console.error('[Character Rewards] Could not read rewards.json', error);
+    }
+}
+
+const save = () => ctx().saveSettingsDebounced();
+const revealAll = () => TESTING_FEATURES && store().revealAll;
+const isUnlocked = (data, image) => data.points >= image.cost;
+
+/* ---------- points ---------- */
+
+function addPoints(character, amount) {
+    const data = dataFor(character);
+    const before = data.points;
+    data.points = Math.max(0, before + amount);
+    save();
+
+    const unlocked = imagesFor(character).filter(i => i.cost > before && i.cost <= data.points);
+    if (unlocked.length) {
+        toastr.success(
+            `${unlocked.length} new image${unlocked.length > 1 ? 's' : ''} unlocked. Click to view.`,
+            character.name,
+            { onclick: openGallery, escapeHtml: true },
+        );
+    }
+    refresh();
+}
+
+function onMessageSent(messageId) {
+    const character = currentCharacter();
+    const message = ctx().chat[messageId];
+    if (!character || !message?.is_user || message.is_system) return;
+
+    const text = String(message.mes ?? '').trim();
+    const last = lastAward.get(character.avatar);
+    if (text.length < POINTS.minChars) return;
+    if (last && (last.text === text || Date.now() - last.time < POINTS.cooldownSeconds * 1000)) return;
+
+    lastAward.set(character.avatar, { time: Date.now(), text });
+    const bonus = Math.min(POINTS.maxBonus, Math.floor(text.length / POINTS.bonusEveryChars));
+    addPoints(character, POINTS.perMessage + bonus);
+}
+
+/* ---------- images ---------- */
+
+function readBase64(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+    });
+}
+
+async function addImages(files) {
+    const character = currentCharacter();
+    if (!character || !files.length) return;
+
+    const cost = Math.max(0, Math.floor(Number($('#cr_cost').val()) || 0));
+    // Kept apart from the character's normal folder so that SillyTavern's own gallery doesn't show locked images.
+    const folder = `rewards_${character.avatar.replace(/\.[^.]+$/, '')}`;
+    const data = dataFor(character);
+
+    for (const file of files) {
+        try {
+            const extension = file.type.split('/')[1];
+            const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const url = await saveBase64AsFile(await readBase64(file), folder, id, extension);
+            data.images.push({ id, url, cost });
+        } catch (error) {
+            console.error('[Character Rewards] Upload failed', error);
+            toastr.error(`Could not add ${file.name}`, 'Character Rewards', { escapeHtml: true });
+        }
+    }
+    data.images.sort((a, b) => a.cost - b.cost);
+    save();
+    refresh();
+}
+
+/** Downloads a zip holding rewards.json and every added image, ready to unpack into this extension's folder. */
+async function exportRewards() {
+    if (!window.JSZip) await import('../../../../lib/jszip.min.js');
+    const zip = new window.JSZip();
+    const characters = [];
+    for (const character of ctx().characters) {
+        const own = store().characters[character.avatar]?.images ?? [];
+        const source = own.length ? own : bundledImages(character);
+        if (!source.length) continue;
+        const images = [];
+        for (const image of source) {
+            const response = await fetch(image.url);
+            if (!response.ok) throw new Error(`Missing image for ${character.name}`);
+            const file = decodeURIComponent(image.url.split('/').pop());
+            zip.file(`rewards/${file}`, await response.blob());
+            images.push({ file, cost: image.cost });
+        }
+        characters.push({ name: character.name, avatar: character.avatar, images });
+    }
+    if (!characters.length) {
+        toastr.info('Add some images first.', 'Character Rewards');
+        return;
+    }
+    zip.file('rewards.json', JSON.stringify({ characters }, null, 4));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await zip.generateAsync({ type: 'blob' }));
+    link.download = 'rewards-bundle.zip';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+/* ---------- interface ---------- */
+
+function buildGallery(character) {
+    const data = dataFor(character);
+    const images = imagesFor(character);
+    const root = $('<div class="cr_gallery"></div>');
+    root.append($('<h3></h3>').text(`${character.name}: ${data.points} points`));
+    if (!images.length) return root.append('<p>No reward images have been added for this character yet.</p>');
+
+    const grid = $('<div class="cr_grid"></div>').appendTo(root);
+    for (const image of images) {
+        if (isUnlocked(data, image) || revealAll()) {
+            $('<a class="cr_tile" target="_blank" rel="noopener"></a>').attr('href', image.url)
+                .append($('<img alt="Unlocked reward image">').attr('src', image.url))
+                .appendTo(grid);
+        } else {
+            // The locked image's address is never put in the page.
+            $('<div class="cr_tile cr_locked"><i class="fa-solid fa-lock"></i></div>')
+                .append($('<span></span>').text(`${image.cost} points`))
+                .append($('<small></small>').text(`${image.cost - data.points} to go`))
+                .appendTo(grid);
+        }
+    }
+    return root;
+}
+
+async function openGallery() {
+    const character = currentCharacter();
+    if (!character) {
+        toastr.info('Open a one-to-one chat with a character first.', 'Character Rewards');
+        return;
+    }
+    const c = ctx();
+    await c.callGenericPopup(buildGallery(character), c.POPUP_TYPE.TEXT, '', { wide: true, allowVerticalScrolling: true });
+}
+
+function refresh() {
+    const character = currentCharacter();
+    $('#cr_panel').toggle(!!character);
+    $('#cr_none').toggle(!character);
+    if (!character) return;
+
+    const data = dataFor(character);
+    const images = imagesFor(character);
+    const next = images.find(i => !isUnlocked(data, i));
+    const count = images.filter(i => isUnlocked(data, i)).length;
+    $('#cr_status').text(`${character.name}: ${data.points} points, ${count} of ${images.length} unlocked`);
+    $('#cr_next').text(next ? `Next unlock at ${next.cost} points` : '');
+
+    if (!TESTING_FEATURES) return;
+    const list = $('#cr_list').empty();
+    for (const image of data.images) {
+        const row = $('<div class="cr_row"></div>').appendTo(list);
+        $('<i></i>').addClass(`fa-solid ${isUnlocked(data, image) ? 'fa-lock-open' : 'fa-lock'}`).appendTo(row);
+        $('<span></span>').text(`Image ${data.images.indexOf(image) + 1}`).appendTo(row);
+        $('<input type="number" min="0" class="text_pole cr_edit_cost" title="Points needed" aria-label="Points needed">')
+            .val(image.cost)
+            .on('change', function () {
+                image.cost = Math.max(0, Math.floor(Number(this.value) || 0));
+                data.images.sort((a, b) => a.cost - b.cost);
+                save();
+                refresh();
+            })
+            .appendTo(row);
+        $('<div class="menu_button fa-solid fa-trash" title="Remove from rewards" role="button" tabindex="0"></div>')
+            .on('click', () => {
+                data.images = data.images.filter(i => i !== image);
+                save();
+                refresh();
+            })
+            .appendTo(row);
+    }
+}
+
+const TESTING_HTML = `
+<hr>
+<b>Reward images</b>
+<div class="cr_row">
+    <label for="cr_cost">Points needed</label>
+    <input id="cr_cost" type="number" min="0" class="text_pole" value="100">
+    <div id="cr_add" class="menu_button">Add images</div>
+    <input id="cr_file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+</div>
+<div id="cr_list"></div>
+<div id="cr_testing">
+    <b>Testing</b>
+    <div class="cr_row">
+        <input id="cr_test_amount" type="number" class="text_pole" value="50" aria-label="Points to add">
+        <div id="cr_test_add" class="menu_button">Add points</div>
+        <div id="cr_test_reset" class="menu_button">Reset points</div>
+    </div>
+    <label class="checkbox_label"><input id="cr_test_reveal" type="checkbox"><span>Show all images</span></label>
+    <div id="cr_export" class="menu_button">Export for release</div>
+</div>`;
+
+const SETTINGS_HTML = `
+<div class="inline-drawer" id="cr_settings">
+    <div class="inline-drawer-toggle inline-drawer-header">
+        <b>Character Rewards</b>
+        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+        <p id="cr_none">Open a one-to-one chat with a character to see their rewards.</p>
+        <div id="cr_panel">
+            <div id="cr_status"></div>
+            <small id="cr_next"></small>
+            <div id="cr_open" class="menu_button">View rewards</div>
+            ${TESTING_FEATURES ? TESTING_HTML : ''}
+        </div>
+    </div>
+</div>`;
+
+jQuery(async () => {
+    await loadBundle();
+    $('#extensions_settings2').append(SETTINGS_HTML);
+    $('<div id="cr_wand" class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-gift extensionsMenuExtensionButton"></div><span>Character Rewards</span></div>')
+        .on('click', openGallery)
+        .appendTo('#extensionsMenu');
+
+    $('#cr_open').on('click', openGallery);
+    if (TESTING_FEATURES) {
+        $('#cr_add').on('click', () => $('#cr_file').trigger('click'));
+        $('#cr_file').on('change', async function () {
+            await addImages([...this.files]);
+            this.value = '';
+        });
+        $('#cr_export').on('click', () => exportRewards().catch(error => {
+            console.error('[Character Rewards] Export failed', error);
+            toastr.error(error.message, 'Export failed', { escapeHtml: true });
+        }));
+        $('#cr_test_reveal').prop('checked', store().revealAll).on('change', function () {
+            store().revealAll = this.checked;
+            save();
+        });
+        $('#cr_test_add').on('click', () => {
+            const character = currentCharacter();
+            if (character) addPoints(character, Math.floor(Number($('#cr_test_amount').val()) || 0));
+        });
+        $('#cr_test_reset').on('click', () => {
+            const character = currentCharacter();
+            if (!character) return;
+            dataFor(character).points = 0;
+            lastAward.delete(character.avatar);
+            save();
+            refresh();
+        });
+    }
+
+    const { eventSource, eventTypes } = ctx();
+    eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
+    eventSource.on(eventTypes.CHAT_CHANGED, refresh);
+    eventSource.on(eventTypes.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+        const characters = store().characters;
+        if (oldAvatar === newAvatar || !Object.hasOwn(characters, oldAvatar)) return;
+        characters[newAvatar] = characters[oldAvatar];
+        delete characters[oldAvatar];
+        save();
+        refresh();
+    });
+    refresh();
+});
