@@ -1,4 +1,5 @@
 import { saveBase64AsFile } from '../../../utils.js';
+import { getRequestHeaders } from '../../../../script.js';
 import { TESTING_FEATURES, POINTS } from './config.js';
 
 const KEY = 'characterRewards';
@@ -130,6 +131,53 @@ async function addImages(files) {
     refresh();
 }
 
+/* Unlocked images are copied into the character's normal SillyTavern gallery.
+   data.gallery remembers each copy, so an image you delete from the gallery isn't put back. */
+
+const galleryKey = image => String(image.id).replace(/\.[^.]+$/, '');
+let galleryQueue = Promise.resolve(); // one job at a time, so an image is never copied twice
+
+function syncGallery(character) {
+    galleryQueue = galleryQueue.then(async () => {
+        const data = dataFor(character);
+        data.gallery ??= {};
+        // "Show all images" is deliberately ignored: only images earned with points are copied.
+        const missing = imagesFor(character).filter(i => isUnlocked(data, i) && !Object.hasOwn(data.gallery, galleryKey(i)));
+        const folder = ctx().extensionSettings.gallery?.folders?.[character.avatar] ?? character.name;
+        for (const image of missing) {
+            try {
+                const response = await fetch(image.url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const extension = image.url.split('.').pop().toLowerCase();
+                const key = galleryKey(image);
+                data.gallery[key] = await saveBase64AsFile(await readBase64(await response.blob()), folder, `reward_${key}`, extension);
+                save();
+            } catch (error) {
+                // Not recorded, so it is tried again the next time the chat is opened.
+                console.error('[Character Rewards] Could not copy an image to the gallery', error);
+            }
+        }
+    });
+    return galleryQueue;
+}
+
+/** Testing only: takes the copies back out of the gallery when points are reset. */
+function clearGallery(character) {
+    galleryQueue = galleryQueue.then(async () => {
+        const data = dataFor(character);
+        for (const path of Object.values(data.gallery ?? {})) {
+            await fetch('/api/images/delete', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({ path }),
+            }).catch(error => console.error('[Character Rewards] Could not remove a gallery copy', error));
+        }
+        data.gallery = {};
+        save();
+    });
+    return galleryQueue;
+}
+
 /** Downloads a zip holding rewards.json and every added image, ready to unpack into this extension's folder. */
 async function exportRewards() {
     if (!window.JSZip) await import('../../../../lib/jszip.min.js');
@@ -203,6 +251,7 @@ function refresh() {
     $('#cr_none').toggle(!character);
     if (!character) return;
 
+    syncGallery(character);
     const data = dataFor(character);
     const images = imagesFor(character);
     const next = images.find(i => !isUnlocked(data, i));
@@ -304,6 +353,7 @@ jQuery(async () => {
             if (!character) return;
             dataFor(character).points = 0;
             lastAward.delete(character.avatar);
+            clearGallery(character);
             save();
             refresh();
         });

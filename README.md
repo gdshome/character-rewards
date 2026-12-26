@@ -9,6 +9,8 @@ A SillyTavern extension. Earn points by chatting to a character, and unlock imag
 3. Import the character cards that go with it, and keep their names unchanged.
 4. Open a one-to-one chat, then choose **Character Rewards** from the wand menu to see your images.
 
+Unlocked images are also copied into the character's normal gallery (**Show Gallery**).
+
 Points are kept separately for each character. Group chats don't earn points.
 
 ## Update
