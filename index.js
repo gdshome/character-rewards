@@ -12,6 +12,13 @@ const BASE = new URL('.', import.meta.url).pathname; // this extension's folder
 let bundle = []; // contents of rewards.json
 const lastAward = new Map(); // avatar -> { time, text }
 
+// Taproom, the Android app, never loads this page. It writes how many points it has earned in total to this file,
+// and never touches the settings. Each character's `taproom` value is how much of that total is already in `points`,
+// so nothing is counted twice, even when this runs again or in a second tab.
+const TAPROOM_FILE = '/user/files/character-rewards-taproom.json';
+let usesTaproom = false; // the file has been seen, so it is worth looking again
+let catchingUp = null;
+
 /* ---------- data ---------- */
 
 function store() {
@@ -101,6 +108,45 @@ function onMessageSent(messageId) {
     lastAward.set(character.avatar, { time: Date.now(), text });
     const bonus = Math.min(POINTS.maxBonus, Math.floor(text.length / POINTS.bonusEveryChars));
     addPoints(character, POINTS.perMessage + bonus);
+}
+
+async function addTaproomPoints() {
+    const response = await fetch(`${TAPROOM_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+    if (response.status === 404) return; // Taproom hasn't earned anything yet
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const earned = (await response.json()).characters ?? {};
+    usesTaproom = true;
+
+    const { characters } = ctx();
+    let total = 0;
+    for (const [avatar, entry] of Object.entries(earned)) {
+        const known = Object.hasOwn(store().characters, avatar) ? store().characters[avatar] : null;
+        const sum = Math.floor(Number(entry?.earned) || 0);
+        const more = sum - (known?.taproom ?? 0);
+        if (!(more > 0)) continue;
+        const character = characters.find(c => c.avatar === avatar) ?? { avatar, name: avatar.replace(/\.[^.]+$/, '') };
+        const data = dataFor(character);
+        const before = data.points;
+        data.points = before + more;
+        data.taproom = sum;
+        total += more;
+        const unlocked = imagesFor(character).filter(i => i.cost > before && i.cost <= data.points).length;
+        if (unlocked) {
+            toastr.success(`${unlocked} new image${unlocked > 1 ? 's' : ''} unlocked with points from Taproom.`, character.name, { escapeHtml: true });
+        }
+    }
+    if (!total) return;
+    save();
+    toastr.info(`${total} points added from Taproom.`, 'Character Rewards');
+    refresh();
+}
+
+/** Collects the points earned in Taproom. One run at a time. */
+function catchUp() {
+    catchingUp ??= addTaproomPoints()
+        .catch(error => console.error('[Character Rewards] Could not read the points from Taproom', error))
+        .finally(() => { catchingUp = null; });
+    return catchingUp;
 }
 
 /* ---------- images ---------- */
@@ -399,14 +445,25 @@ jQuery(async () => {
 
     const { eventSource, eventTypes } = ctx();
     eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
-    eventSource.on(eventTypes.CHAT_CHANGED, refresh);
-    eventSource.on(eventTypes.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+    eventSource.on(eventTypes.CHAT_CHANGED, () => { refresh(); catchUp(); });
+    eventSource.on(eventTypes.CHARACTER_RENAMED, async (oldAvatar, newAvatar) => {
+        await catchUp(); // points still waiting under the old name move along
         const characters = store().characters;
         if (oldAvatar === newAvatar || !Object.hasOwn(characters, oldAvatar)) return;
+        const had = characters[newAvatar]?.taproom ?? 0; // left behind by an earlier rename
         characters[newAvatar] = characters[oldAvatar];
         delete characters[oldAvatar];
+        // Taproom's file keeps the old name. This remembers that its points were counted.
+        const counted = characters[newAvatar].taproom;
+        if (had > (counted ?? 0)) characters[newAvatar].taproom = had;
+        if (counted) characters[oldAvatar] = { points: 0, images: [], taproom: counted };
         save();
         refresh();
     });
     refresh();
+
+    catchUp();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(); });
+    // Keeps a page that stays open on a computer up to date while the phone earns points.
+    setInterval(() => { if (usesTaproom && !document.hidden) catchUp(); }, 60000);
 });

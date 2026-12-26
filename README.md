@@ -13,6 +13,12 @@ Unlocked images are also copied into the character's normal gallery (**Show Gall
 
 Points are kept separately for each character. Group chats don't earn points.
 
+## Taproom
+
+Messages sent from the Taproom Android app (2.1 or later) earn points by the same rules. The app shows them straight away. This extension adds them to its own total when SillyTavern's page opens, and about once a minute while it stays open.
+
+Taproom writes what it has earned to `user/files/character-rewards-taproom.json` in your SillyTavern data. Don't edit or delete that file while points are waiting.
+
 ## Update
 
 Open **Extensions > Manage extensions** and update Character Rewards. Your points are kept.
