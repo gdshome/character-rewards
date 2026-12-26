@@ -1,8 +1,11 @@
 import { saveBase64AsFile } from '../../../utils.js';
 import { getRequestHeaders } from '../../../../script.js';
-import { TESTING_FEATURES, POINTS } from './config.js';
 
-const VERSION = '1.3.1'; // keep in step with manifest.json
+// manifest.json loads this file as index.js?v=<version>. A new address for each release stops proxies and
+// browsers from serving an old copy, so the same version is passed on to config.js.
+const VERSION = new URL(import.meta.url).searchParams.get('v') ?? 'unknown';
+const { TESTING_FEATURES, POINTS } = await import(`./config.js?v=${VERSION}`);
+
 const KEY = 'characterRewards';
 const ctx = () => SillyTavern.getContext();
 const BASE = new URL('.', import.meta.url).pathname; // this extension's folder
@@ -54,7 +57,7 @@ function imagesFor(character) {
 
 async function loadBundle() {
     try {
-        const response = await fetch(`${BASE}rewards.json`, { cache: 'no-cache' });
+        const response = await fetch(`${BASE}rewards.json?t=${Date.now()}`, { cache: 'no-store' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         bundle = (await response.json()).characters ?? [];
     } catch (error) {

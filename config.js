@@ -2,7 +2,7 @@
 // Testing features (add/reset points, reveal all images, add/edit/export reward images) are on only when a file
 // called testing-on.txt exists in this folder. The file is listed in .gitignore, so Git never publishes it.
 // Without it, only the images bundled in rewards.json are shown and any saved "reveal all" setting is ignored.
-export const TESTING_FEATURES = await fetch(new URL('./testing-on.txt', import.meta.url), { cache: 'no-store' })
+export const TESTING_FEATURES = await fetch(new URL(`./testing-on.txt?t=${Date.now()}`, import.meta.url), { cache: 'no-store' })
     .then(response => response.ok, () => false);
 
 // How points are earned

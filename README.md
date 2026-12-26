@@ -21,5 +21,5 @@ Open **Extensions > Manage extensions** and update Character Rewards. Your point
 
 - To switch on the testing tools, create an empty file called `testing-on.txt` in this folder and reload SillyTavern. Never commit it.
 - To publish new images, use **Export for release**, unpack the download into this folder, then commit `rewards.json` and the `rewards` folder.
-- When you publish changes, raise `version` in `manifest.json` and `VERSION` in `index.js`.
+- When you publish changes, raise the version number in all three places in `manifest.json` (`version`, `js` and `css`), or caches may keep serving the old files.
 - Points per message and the cooldown are set in `config.js`.
