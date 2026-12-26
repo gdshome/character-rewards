@@ -2,6 +2,7 @@ import { saveBase64AsFile } from '../../../utils.js';
 import { getRequestHeaders } from '../../../../script.js';
 import { TESTING_FEATURES, POINTS } from './config.js';
 
+const VERSION = '1.3.1'; // keep in step with manifest.json
 const KEY = 'characterRewards';
 const ctx = () => SillyTavern.getContext();
 const BASE = new URL('.', import.meta.url).pathname; // this extension's folder
@@ -34,6 +35,10 @@ function dataFor(character) {
     return characters[character.avatar];
 }
 
+// SillyTavern's upload returns a path with # written as %23 and nothing else encoded.
+const realPath = path => path.replaceAll('%23', '#');
+const encodePath = path => path.split('/').map(encodeURIComponent).join('/');
+
 /** Images shipped with the extension. Other people's avatar file names can differ, so the name also matches. */
 function bundledImages(character) {
     const entry = bundle.find(b => b.avatar === character.avatar) ?? bundle.find(b => b.name === character.name);
@@ -42,7 +47,7 @@ function bundledImages(character) {
 
 /** Release: bundled images only. Testing: your own added images, or the bundled ones if you've added none. */
 function imagesFor(character) {
-    const own = dataFor(character).images;
+    const own = dataFor(character).images.map(i => ({ ...i, url: encodePath(realPath(i.url)) }));
     const images = TESTING_FEATURES && own.length ? own : bundledImages(character);
     return [...images].sort((a, b) => a.cost - b.cost);
 }
@@ -112,7 +117,8 @@ async function addImages(files) {
 
     const cost = Math.max(0, Math.floor(Number($('#cr_cost').val()) || 0));
     // Kept apart from the character's normal folder so that SillyTavern's own gallery doesn't show locked images.
-    const folder = `rewards_${character.avatar.replace(/\.[^.]+$/, '')}`;
+    // SillyTavern can't serve files from a folder with % in its name, so such characters are swapped out.
+    const folder = `rewards_${character.avatar.replace(/\.[^.]+$/, '').replace(/[%#?]/g, '_')}`;
     const data = dataFor(character);
 
     for (const file of files) {
@@ -137,28 +143,53 @@ async function addImages(files) {
 const galleryKey = image => String(image.id).replace(/\.[^.]+$/, '');
 let galleryQueue = Promise.resolve(); // one job at a time, so an image is never copied twice
 
-function syncGallery(character) {
-    galleryQueue = galleryQueue.then(async () => {
+/** @param {boolean} force Copy every unlocked image again, including ones already copied. */
+function syncGallery(character, force = false) {
+    const job = galleryQueue.then(async () => {
         const data = dataFor(character);
         data.gallery ??= {};
         // "Show all images" is deliberately ignored: only images earned with points are copied.
-        const missing = imagesFor(character).filter(i => isUnlocked(data, i) && !Object.hasOwn(data.gallery, galleryKey(i)));
+        const unlocked = imagesFor(character).filter(i => isUnlocked(data, i));
+        const wanted = unlocked.filter(i => force || !Object.hasOwn(data.gallery, galleryKey(i)));
         const folder = ctx().extensionSettings.gallery?.folders?.[character.avatar] ?? character.name;
-        for (const image of missing) {
+        const result = { unlocked: unlocked.length, copied: 0, folder, error: '' };
+        for (const image of wanted) {
             try {
                 const response = await fetch(image.url);
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                if (!response.ok) throw new Error(`could not read ${decodeURIComponent(image.url)} (HTTP ${response.status})`);
                 const extension = image.url.split('.').pop().toLowerCase();
                 const key = galleryKey(image);
                 data.gallery[key] = await saveBase64AsFile(await readBase64(await response.blob()), folder, `reward_${key}`, extension);
+                result.copied++;
                 save();
             } catch (error) {
                 // Not recorded, so it is tried again the next time the chat is opened.
                 console.error('[Character Rewards] Could not copy an image to the gallery', error);
+                result.error = error.message;
             }
         }
+        if (result.error) {
+            toastr.error(`Could not copy to the gallery: ${result.error}`, 'Character Rewards', { escapeHtml: true, preventDuplicates: true, timeOut: 15000 });
+        }
+        return result;
     });
-    return galleryQueue;
+    galleryQueue = job.catch(error => console.error('[Character Rewards] Gallery copy failed', error));
+    return job;
+}
+
+async function copyNow() {
+    const character = currentCharacter();
+    if (!character) return;
+    try {
+        const { unlocked, copied, folder } = await syncGallery(character, true);
+        if (!unlocked) {
+            toastr.info(`No images are unlocked yet (${dataFor(character).points} points).`, 'Character Rewards');
+        } else if (copied) {
+            toastr.success(`Copied ${copied} of ${unlocked} unlocked images to the gallery folder "${folder}".`, 'Character Rewards', { escapeHtml: true });
+        }
+    } catch (error) {
+        toastr.error(error.message, 'Gallery copy failed', { escapeHtml: true });
+    }
 }
 
 /** Testing only: takes the copies back out of the gallery when points are reset. */
@@ -169,7 +200,7 @@ function clearGallery(character) {
             await fetch('/api/images/delete', {
                 method: 'POST',
                 headers: getRequestHeaders(),
-                body: JSON.stringify({ path }),
+                body: JSON.stringify({ path: realPath(path) }),
             }).catch(error => console.error('[Character Rewards] Could not remove a gallery copy', error));
         }
         data.gallery = {};
@@ -184,8 +215,7 @@ async function exportRewards() {
     const zip = new window.JSZip();
     const characters = [];
     for (const character of ctx().characters) {
-        const own = store().characters[character.avatar]?.images ?? [];
-        const source = own.length ? own : bundledImages(character);
+        const source = store().characters[character.avatar] ? imagesFor(character) : bundledImages(character);
         if (!source.length) continue;
         const images = [];
         for (const image of source) {
@@ -251,7 +281,7 @@ function refresh() {
     $('#cr_none').toggle(!character);
     if (!character) return;
 
-    syncGallery(character);
+    syncGallery(character).catch(() => {});
     const data = dataFor(character);
     const images = imagesFor(character);
     const next = images.find(i => !isUnlocked(data, i));
@@ -316,7 +346,11 @@ const SETTINGS_HTML = `
         <div id="cr_panel">
             <div id="cr_status"></div>
             <small id="cr_next"></small>
-            <div id="cr_open" class="menu_button">View rewards</div>
+            <div class="cr_row">
+                <div id="cr_open" class="menu_button">View rewards</div>
+                <div id="cr_copy" class="menu_button">Copy unlocked to gallery</div>
+            </div>
+            <small>Version ${VERSION}</small>
             ${TESTING_FEATURES ? TESTING_HTML : ''}
         </div>
     </div>
@@ -330,6 +364,7 @@ jQuery(async () => {
         .appendTo('#extensionsMenu');
 
     $('#cr_open').on('click', openGallery);
+    $('#cr_copy').on('click', copyNow);
     if (TESTING_FEATURES) {
         $('#cr_add').on('click', () => $('#cr_file').trigger('click'));
         $('#cr_file').on('change', async function () {
