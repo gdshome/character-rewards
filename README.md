@@ -43,6 +43,14 @@ The server can't tell whether a person or a script wrote a message, so somebody 
 
 The Taproom Android app needs version 2.3 or later to work with the server plugin. Its messages earn points on the server straight away.
 
+## Add-ons
+
+These have their own repositories and need this one's server plugin, version 2.3.0 or later:
+
+- [Character Streaks](https://github.com/gdshome/character-streaks): bonus points for daily streaks and message milestones.
+- [Character Points Admin](https://github.com/gdshome/character-points-admin): see and change every account's points.
+- [Character Reward Notes](https://github.com/gdshome/character-reward-notes): messages from a character that unlock with points.
+
 ## Update
 
 1. The plugin updates itself when SillyTavern restarts, unless `enableServerPluginsAutoUpdate` is `false`. Then run `git pull` in `plugins/character-rewards` before restarting.

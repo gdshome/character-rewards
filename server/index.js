@@ -134,9 +134,50 @@ function earn(request) {
     // Defined, not assigned, so that a file called __proto__ is only a name.
     Object.defineProperty(all.characters, avatar, { value: entry, enumerable: true, configurable: true, writable: true });
     writeJson(pointsFile(handle), all);
-    const unlocked = (set?.images ?? []).filter(i => i.cost > before && i.cost <= entry.points).length;
-    return { awarded, unlocked, ...view(entry, set) };
+    tell({ type: 'earn', handle, avatar, name: entry.name, awarded, before, points: entry.points, time });
+    // A listener may have added a bonus.
+    const after = lookUp(readPoints(handle), avatar) ?? entry;
+    const unlocked = (set?.images ?? []).filter(i => i.cost > before && i.cost <= after.points).length;
+    return { awarded: after.points - before, unlocked, ...view(after, set) };
 }
+
+/* ---------- for other plugins ---------- */
+
+// Other plugins on this server can add points and hear about them. They find this through globalThis, because
+// SillyTavern loads plugins in any order: a plugin puts its listener in characterRewardsListeners when it starts, and
+// uses characterRewards when it needs it. A listener gets { type: 'earn' | 'rename', handle, avatar, ... }.
+const listeners = globalThis.characterRewardsListeners ??= new Set();
+
+function tell(event) {
+    for (const listener of listeners) {
+        try {
+            listener(event);
+        } catch (error) {
+            console.error('[Character Rewards] Another plugin failed', error);
+        }
+    }
+}
+
+const accounts = () => fs.readdirSync(path.join(base, 'points')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5));
+
+/** Sets an account's points with a character. change gets the points of now and returns the new ones. */
+function changePoints(handle, avatar, name, change) {
+    const all = readPoints(handle);
+    const entry = lookUp(all, avatar) ?? { name, points: 0 };
+    entry.points = Math.min(1e9, Math.max(0, Math.floor(Number(change(entry.points)) || 0)));
+    Object.defineProperty(all.characters, avatar, { value: entry, enumerable: true, configurable: true, writable: true });
+    writeJson(pointsFile(handle), all);
+    return entry.points;
+}
+
+const forOthers = {
+    api: API,
+    /** Every account with its characters: { handle: { avatar: { name, points } } } */
+    all: () => Object.fromEntries(accounts().map(handle => [handle, forOthers.of(handle)])),
+    of: handle => Object.fromEntries(Object.entries(readPoints(handle).characters).map(([avatar, e]) => [avatar, { name: e.name, points: e.points }])),
+    add: (handle, avatar, name, points) => changePoints(handle, avatar, name, now => now + points),
+    set: (handle, avatar, name, points) => changePoints(handle, avatar, name, () => points),
+};
 
 /** SillyTavern gives a renamed character a new file. Its points go along, unless that would open another character's rewards. */
 function rename(request) {
@@ -157,6 +198,7 @@ function rename(request) {
     all.characters[to] = { ...entry, name, home, points: Math.max(entry.points, there?.points ?? 0) };
     delete all.characters[from];
     writeJson(pointsFile(handle), all);
+    tell({ type: 'rename', handle, avatar: to, from, name });
     return { moved: true };
 }
 
@@ -324,6 +366,7 @@ export async function init(router) {
     fs.mkdirSync(imageFolder(), { recursive: true });
     fs.mkdirSync(path.join(base, 'points'), { recursive: true });
     bringPoints(root);
+    globalThis.characterRewards = forOthers;
 
     // These jobs never wait for anything halfway, so two requests can't mix up a file.
     const answer = job => (request, response) => {
