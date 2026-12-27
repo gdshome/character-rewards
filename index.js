@@ -6,7 +6,6 @@ import { getRequestHeaders } from '../../../../script.js';
 const VERSION = new URL(import.meta.url).searchParams.get('v') ?? 'unknown';
 const { TESTING_FEATURES: TESTING_FILE, POINTS } = await import(`./config.js?v=${VERSION}`);
 let TESTING_FEATURES = TESTING_FILE;
-const newTag = await import(`./newtag.js?v=${VERSION}`);
 
 // With the server plugin (server/index.js) the server keeps the points and the images, and this page only shows them.
 // Without it everything lives in this account's settings, as in version 1.
@@ -481,7 +480,6 @@ const settingsHtml = () => `
     </div>
     <div class="inline-drawer-content">
         <a id="cr_manage" class="menu_button" href="${API}/manage" target="_blank" rel="noopener">Manage rewards</a>
-        <label class="checkbox_label"><input id="cr_new" type="checkbox"><span>Tag new characters “New” for a week</span></label>
         <p id="cr_none">Open a one-to-one chat with a character to see their rewards.</p>
         <div id="cr_panel">
             <div id="cr_status"></div>
@@ -503,8 +501,6 @@ jQuery(async () => {
     $('<div id="cr_wand" class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-gift extensionsMenuExtensionButton"></div><span>Character Rewards</span></div>')
         .on('click', openGallery)
         .appendTo('#extensionsMenu');
-
-    newTag.start(store());
 
     $('#cr_open').on('click', openGallery);
     $('#cr_copy').on('click', copyNow);
