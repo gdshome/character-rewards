@@ -39,6 +39,12 @@ The rewards count for every account. They go to the character with the same card
 
 The server can't tell whether a person or a script wrote a message, so somebody determined could earn points without really chatting. A locked image can't be opened without the points.
 
+## New characters
+
+The extension gives every character that is added to an account the SillyTavern tag "New" and takes the tag away after a week. A "New" tag that you add yourself goes after a week too. Characters you already had aren't tagged.
+
+This happens while SillyTavern's page is open. A character added from an app gets the tag the next time the page is loaded, and its week counts from when it was added. To switch this off for your account, use the checkbox in **Extensions > Character Rewards**.
+
 ## Taproom
 
 The Taproom Android app needs version 2.3 or later to work with the server plugin. Its messages earn points on the server straight away.
