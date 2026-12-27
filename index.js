@@ -4,7 +4,15 @@ import { getRequestHeaders } from '../../../../script.js';
 // manifest.json loads this file as index.js?v=<version>. A new address for each release stops proxies and
 // browsers from serving an old copy, so the same version is passed on to config.js.
 const VERSION = new URL(import.meta.url).searchParams.get('v') ?? 'unknown';
-const { TESTING_FEATURES, POINTS } = await import(`./config.js?v=${VERSION}`);
+const { TESTING_FEATURES: TESTING_FILE, POINTS } = await import(`./config.js?v=${VERSION}`);
+let TESTING_FEATURES = TESTING_FILE;
+
+// With the server plugin (server/index.js) the server keeps the points and the images, and this page only shows them.
+// Without it everything lives in this account's settings, as in version 1.
+const API = '/api/plugins/character-rewards';
+let mode = 'local'; // 'local', 'server', or 'down' when the plugin was in use but doesn't answer
+let isAdmin = false;
+let remote = { avatar: null, points: 0, images: [] }; // the server's answer for the current character
 
 const KEY = 'characterRewards';
 const ctx = () => SillyTavern.getContext();
@@ -57,6 +65,7 @@ function bundledImages(character) {
 
 /** Release: bundled images only. Testing: your own added images, or the bundled ones if you've added none. */
 function imagesFor(character) {
+    if (mode !== 'local') return remote.avatar === character.avatar ? remote.images : [];
     const own = dataFor(character).images.map(i => ({ ...i, url: encodePath(realPath(i.url)) }));
     const images = TESTING_FEATURES && own.length ? own : bundledImages(character);
     return [...images].sort((a, b) => a.cost - b.cost);
@@ -74,7 +83,82 @@ async function loadBundle() {
 
 const save = () => ctx().saveSettingsDebounced();
 const revealAll = () => TESTING_FEATURES && store().revealAll;
-const isUnlocked = (data, image) => data.points >= image.cost;
+const pointsOf = character => mode === 'local' ? dataFor(character).points : remote.avatar === character.avatar ? remote.points : 0;
+const isUnlocked = (points, image) => mode === 'local' ? points >= image.cost : image.open;
+
+/* ---------- server ---------- */
+
+async function callServer(path, body) {
+    const response = await fetch(API + path, body === undefined
+        ? { cache: 'no-store' }
+        : { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body) });
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+    return response.json();
+}
+
+/** Finds out whether the server plugin is there. Once it has been, points are never counted in this page again. */
+async function findServer() {
+    try {
+        isAdmin = (await callServer('/status')).admin;
+        mode = 'server';
+        TESTING_FEATURES = false;
+        if (!store().server) {
+            store().server = true;
+            save();
+        }
+    } catch (error) {
+        mode = store().server ? 'down' : 'local';
+        if (mode === 'down') {
+            TESTING_FEATURES = false;
+            console.error('[Character Rewards] The server plugin does not answer', error);
+        }
+    }
+}
+
+function takeAnswer(character, answer) {
+    remote = {
+        avatar: character.avatar,
+        points: answer.points,
+        // A locked image comes without an address.
+        images: answer.images.map(i => ({ ...i, url: i.open ? `${API}/image/${encodeURIComponent(i.id)}` : '' })).sort((a, b) => a.cost - b.cost),
+    };
+}
+
+let looking = 0;
+/** Asks for the current character's points, which another device may have raised. */
+async function look() {
+    if (mode === 'down') {
+        await findServer();
+        $('#cr_manage').toggle(mode === 'server' && isAdmin);
+    }
+    const character = currentCharacter();
+    if (mode !== 'server' || !character) return refresh();
+    const mine = ++looking;
+    try {
+        const answer = await callServer(`/me?avatar=${encodeURIComponent(character.avatar)}`);
+        // A later question or another chat makes this answer old.
+        if (mine === looking && currentCharacter()?.avatar === character.avatar) takeAnswer(character, answer);
+    } catch (error) {
+        console.error('[Character Rewards] Could not read the points', error);
+    }
+    refresh();
+}
+
+let earning = Promise.resolve(); // one after another, in the order they were sent
+function earnOnServer(character, text) {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    earning = earning.then(async () => {
+        const answer = await callServer('/earn', { avatar: character.avatar, text, id });
+        looking++;
+        if (currentCharacter()?.avatar === character.avatar) takeAnswer(character, answer);
+        if (answer.unlocked) tellUnlocked(character, answer.unlocked);
+        refresh();
+    }).catch(error => console.error('[Character Rewards] Could not send the points', error));
+}
+
+function tellUnlocked(character, count) {
+    toastr.success(`${count} new image${count > 1 ? 's' : ''} unlocked. Click to view.`, character.name, { onclick: openGallery, escapeHtml: true });
+}
 
 /* ---------- points ---------- */
 
@@ -85,13 +169,7 @@ function addPoints(character, amount) {
     save();
 
     const unlocked = imagesFor(character).filter(i => i.cost > before && i.cost <= data.points);
-    if (unlocked.length) {
-        toastr.success(
-            `${unlocked.length} new image${unlocked.length > 1 ? 's' : ''} unlocked. Click to view.`,
-            character.name,
-            { onclick: openGallery, escapeHtml: true },
-        );
-    }
+    if (unlocked.length) tellUnlocked(character, unlocked.length);
     refresh();
 }
 
@@ -101,6 +179,8 @@ function onMessageSent(messageId) {
     if (!character || !message?.is_user || message.is_system) return;
 
     const text = String(message.mes ?? '').trim();
+    if (mode === 'server') earnOnServer(character, text);
+    if (mode !== 'local') return;
     const last = lastAward.get(character.avatar);
     if (text.length < POINTS.minChars) return;
     if (last && (last.text === text || Date.now() - last.time < POINTS.cooldownSeconds * 1000)) return;
@@ -143,6 +223,7 @@ async function addTaproomPoints() {
 
 /** Collects the points earned in Taproom. One run at a time. */
 function catchUp() {
+    if (mode !== 'local') return look();
     catchingUp ??= addTaproomPoints()
         .catch(error => console.error('[Character Rewards] Could not read the points from Taproom', error))
         .finally(() => { catchingUp = null; });
@@ -198,7 +279,7 @@ function syncGallery(character, force = false) {
         const data = dataFor(character);
         data.gallery ??= {};
         // "Show all images" is deliberately ignored: only images earned with points are copied.
-        const unlocked = imagesFor(character).filter(i => isUnlocked(data, i));
+        const unlocked = imagesFor(character).filter(i => isUnlocked(data.points, i));
         const wanted = unlocked.filter(i => force || !Object.hasOwn(data.gallery, galleryKey(i)));
         const folder = ctx().extensionSettings.gallery?.folders?.[character.avatar] ?? character.name;
         const result = { unlocked: unlocked.length, copied: 0, folder, error: '' };
@@ -232,7 +313,7 @@ async function copyNow() {
     try {
         const { unlocked, copied, folder } = await syncGallery(character, true);
         if (!unlocked) {
-            toastr.info(`No images are unlocked yet (${dataFor(character).points} points).`, 'Character Rewards');
+            toastr.info(`No images are unlocked yet (${pointsOf(character)} points).`, 'Character Rewards');
         } else if (copied) {
             toastr.success(`Copied ${copied} of ${unlocked} unlocked images to the gallery folder "${folder}".`, 'Character Rewards', { escapeHtml: true });
         }
@@ -291,15 +372,15 @@ async function exportRewards() {
 /* ---------- interface ---------- */
 
 function buildGallery(character) {
-    const data = dataFor(character);
+    const points = pointsOf(character);
     const images = imagesFor(character);
     const root = $('<div class="cr_gallery"></div>');
-    root.append($('<h3></h3>').text(`${character.name}: ${data.points} points`));
+    root.append($('<h3></h3>').text(`${character.name}: ${points} points`));
     if (!images.length) return root.append('<p>No reward images have been added for this character yet.</p>');
 
     const grid = $('<div class="cr_grid"></div>').appendTo(root);
     for (const image of images) {
-        if (isUnlocked(data, image) || revealAll()) {
+        if (isUnlocked(points, image) || revealAll()) {
             $('<a class="cr_tile" target="_blank" rel="noopener"></a>').attr('href', image.url)
                 .append($('<img alt="Unlocked reward image">').attr('src', image.url))
                 .appendTo(grid);
@@ -307,7 +388,7 @@ function buildGallery(character) {
             // The locked image's address is never put in the page.
             $('<div class="cr_tile cr_locked"><i class="fa-solid fa-lock"></i></div>')
                 .append($('<span></span>').text(`${image.cost} points`))
-                .append($('<small></small>').text(`${image.cost - data.points} to go`))
+                .append($('<small></small>').text(`${image.cost - points} to go`))
                 .appendTo(grid);
         }
     }
@@ -315,6 +396,7 @@ function buildGallery(character) {
 }
 
 async function openGallery() {
+    if (mode !== 'local') await look();
     const character = currentCharacter();
     if (!character) {
         toastr.info('Open a one-to-one chat with a character first.', 'Character Rewards');
@@ -329,20 +411,26 @@ function refresh() {
     $('#cr_panel').toggle(!!character);
     $('#cr_none').toggle(!character);
     if (!character) return;
+    if (mode === 'down') {
+        $('#cr_status').text('The server part of Character Rewards isn\'t running, so no points are counted.');
+        $('#cr_next').text('');
+        return;
+    }
 
     syncGallery(character).catch(() => {});
     const data = dataFor(character);
+    const points = pointsOf(character);
     const images = imagesFor(character);
-    const next = images.find(i => !isUnlocked(data, i));
-    const count = images.filter(i => isUnlocked(data, i)).length;
-    $('#cr_status').text(`${character.name}: ${data.points} points, ${count} of ${images.length} unlocked`);
+    const next = images.find(i => !isUnlocked(points, i));
+    const count = images.filter(i => isUnlocked(points, i)).length;
+    $('#cr_status').text(`${character.name}: ${points} points, ${count} of ${images.length} unlocked`);
     $('#cr_next').text(next ? `Next unlock at ${next.cost} points` : '');
 
     if (!TESTING_FEATURES) return;
     const list = $('#cr_list').empty();
     for (const image of data.images) {
         const row = $('<div class="cr_row"></div>').appendTo(list);
-        $('<i></i>').addClass(`fa-solid ${isUnlocked(data, image) ? 'fa-lock-open' : 'fa-lock'}`).appendTo(row);
+        $('<i></i>').addClass(`fa-solid ${isUnlocked(points, image) ? 'fa-lock-open' : 'fa-lock'}`).appendTo(row);
         $('<span></span>').text(`Image ${data.images.indexOf(image) + 1}`).appendTo(row);
         $('<input type="number" min="0" class="text_pole cr_edit_cost" title="Points needed" aria-label="Points needed">')
             .val(image.cost)
@@ -384,13 +472,14 @@ const TESTING_HTML = `
     <div id="cr_export" class="menu_button">Export for release</div>
 </div>`;
 
-const SETTINGS_HTML = `
+const settingsHtml = () => `
 <div class="inline-drawer" id="cr_settings">
     <div class="inline-drawer-toggle inline-drawer-header">
         <b>Character Rewards</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
+        <a id="cr_manage" class="menu_button" href="${API}/manage" target="_blank" rel="noopener">Manage rewards</a>
         <p id="cr_none">Open a one-to-one chat with a character to see their rewards.</p>
         <div id="cr_panel">
             <div id="cr_status"></div>
@@ -406,8 +495,9 @@ const SETTINGS_HTML = `
 </div>`;
 
 jQuery(async () => {
-    await loadBundle();
-    $('#extensions_settings2').append(SETTINGS_HTML);
+    await Promise.all([loadBundle(), findServer()]);
+    $('#extensions_settings2').append(settingsHtml());
+    $('#cr_manage').toggle(mode === 'server' && isAdmin);
     $('<div id="cr_wand" class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-gift extensionsMenuExtensionButton"></div><span>Character Rewards</span></div>')
         .on('click', openGallery)
         .appendTo('#extensionsMenu');
@@ -447,6 +537,9 @@ jQuery(async () => {
     eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
     eventSource.on(eventTypes.CHAT_CHANGED, () => { refresh(); catchUp(); });
     eventSource.on(eventTypes.CHARACTER_RENAMED, async (oldAvatar, newAvatar) => {
+        if (mode === 'server' && oldAvatar !== newAvatar) {
+            await callServer('/rename', { from: oldAvatar, to: newAvatar }).catch(error => console.error('[Character Rewards] Could not move the points', error));
+        }
         await catchUp(); // points still waiting under the old name move along
         const characters = store().characters;
         if (oldAvatar === newAvatar || !Object.hasOwn(characters, oldAvatar)) return;
@@ -465,5 +558,5 @@ jQuery(async () => {
     catchUp();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(); });
     // Keeps a page that stays open on a computer up to date while the phone earns points.
-    setInterval(() => { if (usesTaproom && !document.hidden) catchUp(); }, 60000);
+    setInterval(() => { if ((usesTaproom || mode !== 'local') && !document.hidden) catchUp(); }, 60000);
 });

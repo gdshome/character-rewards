@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character Rewards</title>
+<style>
+:root { color-scheme: dark; --bg: #17151c; --side: #1f1c26; --raised: #2a2633; --line: #3b3546; --text: #efecf5; --muted: #aaa3b8; --heart: #ff5c7a; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template-columns: 280px 1fr; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+button, input { font: inherit; color: inherit; }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--heart); border-color: var(--heart); color: #1d0a10; font-weight: 600; }
+input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+:focus-visible { outline: 2px solid var(--heart); outline-offset: 2px; }
+aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; padding: 18px 12px 12px; gap: 12px; }
+h1 { font-size: 18px; margin: 0 6px; }
+#people { overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.person { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border-color: transparent; padding: 6px; }
+.person[aria-current=true] { background: var(--raised); border-color: var(--line); }
+.person img, .person i { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: var(--raised); flex: none; }
+.person span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person small { color: var(--muted); }
+main { overflow: auto; padding: 24px 28px 60px; min-width: 0; }
+h2 { font-size: 24px; margin: 0; }
+p { margin: 4px 0 0; color: var(--muted); max-width: 70ch; }
+.bar { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 18px 0; }
+.bar label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.bar input { width: 120px; color: var(--text); font-size: 15px; }
+#drop { border: 2px dashed var(--line); border-radius: 14px; padding: 30px; text-align: center; color: var(--muted); }
+#drop.over { border-color: var(--heart); color: var(--text); }
+#drop button { margin-top: 10px; }
+#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; margin-top: 20px; }
+.card { background: var(--side); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.card.moving { opacity: .35; }
+.card.target { border-color: var(--heart); }
+.card > button { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; cursor: grab; }
+.card img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; pointer-events: none; }
+.card div { display: flex; align-items: center; gap: 8px; padding: 10px; }
+.card input { width: 100%; min-width: 0; }
+.card .out { padding: 8px 10px; }
+#note { min-height: 22px; margin-top: 12px; }
+#note.bad { color: #ff9d9d; }
+#old { background: var(--raised); border-radius: 12px; padding: 14px 16px; margin-bottom: 20px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+dialog { background: var(--side); color: var(--text); border: 1px solid var(--line); border-radius: 14px; max-width: min(92vw, 420px); }
+dialog::backdrop { background: #000b; }
+dialog p { margin-bottom: 16px; }
+dialog form { display: flex; gap: 10px; justify-content: end; }
+#big { padding: 0; background: none; border: 0; max-width: 94vw; }
+#big img { display: block; max-width: 94vw; max-height: 94vh; border-radius: 10px; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) { body { display: block; height: auto; } aside { max-height: 45vh; border-right: 0; } main { padding: 18px 14px 40px; } }
+</style>
+</head>
+<body>
+<aside>
+    <h1>Character Rewards</h1>
+    <input id="search" type="search" placeholder="Find a character" aria-label="Find a character">
+    <div id="people"></div>
+    <button id="other">Add a character by name</button>
+</aside>
+<main>
+    <div id="old" hidden><span></span><button class="main">Bring them in</button></div>
+    <div id="none"><h2>Choose a character</h2><p>Pictures you add here are rewards for every account. They stay locked until an account has earned enough points with that character.</p></div>
+    <div id="one" hidden>
+        <h2 id="name"></h2>
+        <p id="who"></p>
+        <div class="bar">
+            <label>New pictures start at <input id="first" type="number" min="0" step="10" value="100"></label>
+            <label>Points between pictures <input id="gap" type="number" min="0" step="10" value="50"></label>
+            <button id="spread" title="The first picture keeps its points, and the others follow at this distance">Space all evenly</button>
+        </div>
+        <div id="drop">Drop pictures here<br><button id="pick" class="main">Choose pictures</button><input id="files" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></div>
+        <p id="note" role="status"></p>
+        <div id="grid"></div>
+    </div>
+</main>
+<dialog id="big"><img alt="Reward picture, enlarged"></dialog>
+<dialog id="sure"><p></p><form method="dialog"><button value="">Cancel</button><button value="yes" class="main">Remove</button></form></dialog>
+<dialog id="naming"><p>Characters with this name get these rewards, in every account.</p><form method="dialog"><input id="newname" placeholder="Name" aria-label="Name" autocomplete="off"><button value="yes" class="main">Add</button></form></dialog>
+<script>
+'use strict';
+const API = '/api/plugins/character-rewards/admin';
+const $ = id => document.getElementById(id);
+let token = '', sets = [], characters = [], current = null, busy = false;
+
+async function call(url, body) {
+    const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token }, body: JSON.stringify(body) };
+    const response = await fetch(url, options);
+    if (response.status === 403) throw new Error('You are signed out. Sign in to SillyTavern as an administrator, then reload this page.');
+    if (response.status === 413) throw new Error('This picture is too large.');
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || `The server answered with error ${response.status}.`);
+    return answer;
+}
+
+function say(text, bad = false) { $('note').textContent = text; $('note').classList.toggle('bad', bad); }
+const setOf = who => sets.find(s => who.avatar ? s.avatar === who.avatar : !s.avatar && s.name.toLowerCase() === who.name.toLowerCase());
+const images = () => (current && setOf(current)?.images) ?? [];
+const number = id => Math.max(0, Math.floor(Number($(id).value) || 0));
+
+function keep(set) {
+    sets = sets.filter(s => s.key !== set.key);
+    if (set.images.length) sets.push(set);
+    draw();
+    list();
+}
+
+function list() {
+    const wanted = $('search').value.trim().toLowerCase();
+    const all = [...characters];
+    // Rewards for characters that this account doesn't have.
+    for (const s of sets) if (!all.some(c => setOf(c) === s)) all.push({ avatar: s.avatar, name: s.name, missing: true });
+    if (current && !all.some(c => c.avatar === current.avatar && c.name === current.name)) all.push(current);
+    all.sort((a, b) => a.name.localeCompare(b.name));
+    $('people').replaceChildren(...all.filter(c => c.name.toLowerCase().includes(wanted)).map(c => {
+        const row = document.createElement('button');
+        row.className = 'person';
+        row.setAttribute('aria-current', String(!!current && current.avatar === c.avatar && current.name === c.name));
+        const face = document.createElement(c.avatar && !c.missing ? 'img' : 'i');
+        if (face.tagName === 'IMG') { face.loading = 'lazy'; face.alt = ''; face.src = `/thumbnail?type=avatar&file=${encodeURIComponent(c.avatar)}`; }
+        const name = document.createElement('span'), count = document.createElement('small');
+        name.textContent = c.name;
+        count.textContent = setOf(c)?.images.length || '';
+        row.append(face, name, count);
+        row.onclick = () => choose(c);
+        return row;
+    }));
+}
+
+function choose(who) {
+    if (busy) return;
+    current = who;
+    say('');
+    suggest();
+    draw();
+    list();
+}
+
+/** New pictures go on where the last one stopped. */
+function suggest() {
+    const last = images().at(-1);
+    $('first').value = last ? last.cost + number('gap') : 100;
+}
+
+function draw() {
+    $('none').hidden = !!current;
+    $('one').hidden = !current;
+    if (!current) return;
+    $('name').textContent = current.name;
+    const n = images().length;
+    $('who').textContent = (n ? `${n} picture${n > 1 ? 's' : ''}. Drag to change the order. ` : 'No rewards yet. ') + (current.avatar ? `For the card file ${current.avatar}, or any character called ${current.name}, in every account.` : `For any character called ${current.name}, in every account.`);
+    $('spread').disabled = n < 2;
+    $('grid').replaceChildren(...images().map((image, index) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.draggable = true;
+        const show = document.createElement('button');
+        show.title = 'Enlarge';
+        const picture = new Image();
+        picture.alt = `Picture ${index + 1}`;
+        picture.loading = 'lazy';
+        picture.src = `${API}/image/${image.id}`;
+        show.append(picture);
+        show.onclick = () => { $('big').querySelector('img').src = picture.src; $('big').showModal(); };
+        const row = document.createElement('div'), cost = document.createElement('input'), out = document.createElement('button');
+        cost.type = 'number'; cost.min = 0; cost.value = image.cost;
+        cost.setAttribute('aria-label', `Points for picture ${index + 1}`);
+        cost.onchange = () => save({ [image.id]: Math.max(0, Math.floor(Number(cost.value) || 0)) });
+        out.className = 'out'; out.textContent = '✕'; out.title = 'Remove';
+        out.setAttribute('aria-label', `Remove picture ${index + 1}`);
+        out.onclick = () => drop(image);
+        row.append(cost, out);
+        card.append(show, row);
+        card.ondragstart = event => { event.dataTransfer.setData('text/x-reward', image.id); event.dataTransfer.effectAllowed = 'move'; card.classList.add('moving'); };
+        card.ondragend = () => card.classList.remove('moving');
+        card.ondragover = event => { if (event.dataTransfer.types.includes('text/x-reward')) { event.preventDefault(); card.classList.add('target'); } };
+        card.ondragleave = () => card.classList.remove('target');
+        card.ondrop = event => {
+            card.classList.remove('target');
+            const id = event.dataTransfer.getData('text/x-reward');
+            if (!id) return;
+            event.preventDefault();
+            move(id, index);
+        };
+        return card;
+    }));
+}
+
+/** The places keep their points, the pictures change places. */
+function move(id, to) {
+    const all = [...images()], costs = all.map(i => i.cost), from = all.findIndex(i => i.id === id);
+    if (from < 0 || from === to) return;
+    all.splice(to, 0, ...all.splice(from, 1));
+    // Pictures with the same points have no order of their own, so later ones need at least one point more.
+    for (let i = 1; i < costs.length; i++) costs[i] = Math.max(costs[i], costs[i - 1] + 1);
+    save(Object.fromEntries(all.map((image, i) => [image.id, costs[i]])));
+}
+
+async function save(costs) {
+    try {
+        keep(await call(`${API}/costs`, { key: setOf(current).key, costs }));
+        suggest();
+        say('Saved.');
+    } catch (error) { say(error.message, true); draw(); }
+}
+
+async function ask(id, text) {
+    const box = $(id);
+    if (text) box.querySelector('p').textContent = text;
+    box.returnValue = '';
+    box.showModal();
+    await new Promise(done => box.addEventListener('close', done, { once: true }));
+    return box.returnValue === 'yes';
+}
+
+async function drop(image) {
+    if (!await ask('sure', 'Remove this picture from the rewards? It is deleted from the server. Copies already in people’s galleries stay there.')) return;
+    try { keep(await call(`${API}/delete`, { key: setOf(current).key, id: image.id })); suggest(); say('Removed.'); } catch (error) { say(error.message, true); }
+}
+
+function base64(file) {
+    return new Promise((done, failed) => {
+        const reader = new FileReader();
+        reader.onload = () => done(String(reader.result).split(',')[1] ?? '');
+        reader.onerror = () => failed(new Error('The file could not be read.'));
+        reader.readAsDataURL(file);
+    });
+}
+
+async function add(files) {
+    if (busy || !current || !files.length) return;
+    busy = true;
+    const who = current, gap = number('gap'), bad = [];
+    let price = number('first'), done = 0;
+    files = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const file of files) {
+        say(`Adding ${done + bad.length + 1} of ${files.length}…`);
+        try {
+            keep(await call(`${API}/upload`, { avatar: who.avatar, name: who.name, cost: price, data: await base64(file) }));
+            price += gap;
+            done++;
+        } catch (error) { bad.push(`${file.name}: ${error.message}`); }
+    }
+    busy = false;
+    suggest();
+    say(`${done} picture${done === 1 ? '' : 's'} added.${bad.length ? ' Not added: ' + bad.join(' ') : ''}`, !!bad.length);
+}
+
+const outside = event => event.dataTransfer?.types.includes('Files');
+addEventListener('dragover', event => { if (outside(event)) { event.preventDefault(); $('drop').classList.add('over'); } });
+addEventListener('dragleave', event => { if (!event.relatedTarget) $('drop').classList.remove('over'); });
+addEventListener('drop', event => { if (outside(event)) { event.preventDefault(); $('drop').classList.remove('over'); add(event.dataTransfer.files); } });
+$('pick').onclick = () => $('files').click();
+$('files').onchange = async () => { await add($('files').files); $('files').value = ''; };
+$('search').oninput = list;
+$('big').onclick = () => $('big').close();
+$('spread').onclick = () => { const first = images()[0].cost, gap = number('gap'); save(Object.fromEntries(images().map((image, i) => [image.id, first + i * gap]))); };
+$('other').onclick = async () => {
+    $('newname').value = '';
+    if (!await ask('naming')) return;
+    const name = $('newname').value.trim();
+    if (name) choose(characters.find(c => c.name.toLowerCase() === name.toLowerCase()) ?? { avatar: '', name });
+};
+$('old').querySelector('button').onclick = async event => {
+    event.target.disabled = true;
+    try { await call(`${API}/import`, {}); await load(); } catch (error) { $('old').querySelector('span').textContent = error.message; }
+    event.target.disabled = false;
+};
+
+async function load() {
+    token = (await (await fetch('/csrf-token')).json()).token;
+    const [known, people] = await Promise.all([call(`${API}/sets`), call('/api/characters/all', {})]);
+    sets = known.sets;
+    characters = people.map(c => ({ avatar: c.avatar, name: c.name }));
+    $('old').hidden = !known.old;
+    $('old').querySelector('span').textContent = `${known.old} picture${known.old === 1 ? '' : 's'} from the extension’s testing tools can become rewards for everyone.`;
+    draw();
+    list();
+}
+load().catch(error => { $('none').querySelector('p').textContent = error.message; });
+</script>
+</body>
+</html>

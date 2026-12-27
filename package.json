@@ -1,0 +1,8 @@
+{
+    "name": "character-rewards",
+    "version": "2.0.0",
+    "private": true,
+    "description": "Server part of the Character Rewards extension for SillyTavern",
+    "type": "module",
+    "main": "server/index.js"
+}
